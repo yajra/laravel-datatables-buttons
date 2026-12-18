@@ -1,3 +1,11 @@
+## [13.3.1](https://github.com/yajra/laravel-datatables-buttons/compare/v13.3.0...v13.3.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* export all filtered records when a maximum length is configured ([#214](https://github.com/yajra/laravel-datatables-buttons/issues/214)) ([9208c22](https://github.com/yajra/laravel-datatables-buttons/commit/9208c221b075590423b3c53bf2fc135648444e1d))
+* keep exporting every record when a max length is configured ([1879f41](https://github.com/yajra/laravel-datatables-buttons/commit/1879f4112eb1c13447385a5e0077921ef3010f1f)), closes [yajra/laravel-datatables#3301](https://github.com/yajra/laravel-datatables/issues/3301)
+
 # [13.3.0](https://github.com/yajra/laravel-datatables-buttons/compare/v13.2.1...v13.3.0) (2026-10-24)
 
 
