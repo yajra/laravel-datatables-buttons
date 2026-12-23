@@ -111,17 +111,23 @@ class ColumnCallbacksTest extends TestCase
     }
 
     #[Test]
-    public function it_skips_an_unrelated_html_builder_helper_when_serving_ajax(): void
+    public function it_only_uses_a_private_html_builder_when_the_service_calls_it(): void
     {
         $table = new class extends CollectionUsersDataTable
         {
-            private function htmlBuilder(string $name): HtmlBuilder
+            public function html(): HtmlBuilder
             {
-                return app(HtmlBuilder::class)->columns([$name]);
+                return $this->maskNames ? $this->htmlBuilder() : parent::html();
+            }
+
+            private function htmlBuilder(): HtmlBuilder
+            {
+                return app(HtmlBuilder::class)->columns([Column::make('name')->edit(fn () => 'Masked')]);
             }
         };
 
         $this->assertSame('Ada', $table->ajax()->getData(true)['data'][0]['name']);
+        $this->assertSame('Masked', $table->with('maskNames', true)->ajax()->getData(true)['data'][0]['name']);
     }
 
     #[Test]
