@@ -54,6 +54,26 @@ And that's it! Start building out some awesome DataTables!
 
 Because container resolution happens before `handle()` builds the table, applications can use container bindings and `resolving` or `afterResolving` callbacks to configure or extend the HTML builder consistently.
 
+## Server-side column callbacks
+
+With a version of [Laravel DataTables HTML that supports column callbacks](https://github.com/yajra/laravel-datatables-html#server-side-column-callbacks), define `editColumn()`, `filterColumn()`, and `orderColumn()` in `getColumns()` or on columns added to the HTML builder.
+
+```php
+public function getColumns(): array
+{
+    return [
+        Column::make('name')
+            ->editColumn(fn (User $user) => strtoupper($user->name))
+            ->filterColumn(fn ($query, $keyword) => $query->where('name', 'like', $keyword.'%'))
+            ->orderColumn(fn ($query, $direction) => $query->orderBy('name', $direction)->orderBy('id')),
+    ];
+}
+```
+
+The service calls `dataTable()`, registers callbacks from the configured columns, then runs your `before()` hook. This includes columns added through `withHtml()`. The default `html()` uses `getColumns()` when the builder has no columns.
+
+Streamed OpenSpout exports use the same query filters and ordering. Use `exportRender()` to format cells read directly from the query cursor.
+
 ## Contributing
 
 Please see [CONTRIBUTING](https://github.com/yajra/laravel-datatables-buttons/blob/master/.github/CONTRIBUTING.md) for details.

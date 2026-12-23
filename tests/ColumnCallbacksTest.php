@@ -1,0 +1,174 @@
+<?php
+
+namespace Yajra\DataTables\Buttons\Tests;
+
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use PHPUnit\Framework\Attributes\RequiresMethod;
+use PHPUnit\Framework\Attributes\Test;
+use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTable;
+use Yajra\DataTables\Buttons\Tests\Models\User;
+use Yajra\DataTables\CollectionDataTable;
+use Yajra\DataTables\EloquentDataTable;
+use Yajra\DataTables\Html\Builder as HtmlBuilder;
+use Yajra\DataTables\Html\Column;
+use Yajra\DataTables\Services\DataTable;
+
+#[RequiresMethod(Column::class, 'applyCallbacks')]
+class ColumnCallbacksTest extends TestCase
+{
+    #[Test]
+    public function it_applies_column_callbacks_to_the_ajax_response(): void
+    {
+        $this->app['router']->get('column-callbacks', CallbackUsersDataTable::class);
+
+        $this->getAjax('column-callbacks?'.http_build_query($this->parameters()))
+            ->assertOk()
+            ->assertJsonPath('recordsTotal', 20)
+            ->assertJsonPath('recordsFiltered', 12)
+            ->assertJsonPath('data.0.name', 'RECORD-9')
+            ->assertJsonPath('data.1.name', 'RECORD-10')
+            ->assertJsonPath('data.0.DT_RowId', 9);
+    }
+
+    #[Test]
+    public function it_uses_get_columns_when_the_service_relies_on_the_default_builder(): void
+    {
+        $table = new class extends DataTable
+        {
+            public function getColumns(): array
+            {
+                return [Column::make('name')->edit(fn (array $row) => strtoupper($row['name']))];
+            }
+
+            public function dataTable(): CollectionDataTable
+            {
+                return new CollectionDataTable(collect([['name' => 'Ada']]));
+            }
+        };
+
+        $this->assertSame('ADA', $table->ajax()->getData(true)['data'][0]['name']);
+    }
+
+    #[Test]
+    public function it_applies_html_customizations_before_the_existing_response_hooks(): void
+    {
+        $table = (new UsersDataTable)
+            ->withHtml(fn (HtmlBuilder $builder) => $builder->add(
+                Column::make('email')
+                    ->editColumn(fn (User $user) => strtolower($user->email))
+                    ->filterColumn(fn ($query, $keyword) => $query->where('email', $keyword))
+            ))
+            ->before(function (EloquentDataTable $dataTable) {
+                $this->assertTrue($dataTable->hasFilterColumn('email'));
+                $dataTable->editColumn('name', fn (User $user) => strtoupper($user->name));
+            })
+            ->response(fn (Collection $data) => $data['data'][0]);
+
+        $row = $table->ajax()->getData(true);
+        $this->assertSame('email-1@example.com', $row['email']);
+        $this->assertSame('RECORD-1', $row['name']);
+    }
+
+    #[Test]
+    public function it_applies_column_filters_and_ordering_to_streamed_exports(): void
+    {
+        $this->app['router']->get('column-callbacks', CallbackUsersDataTable::class);
+
+        $response = $this->get('column-callbacks?action=csv&'.http_build_query($this->parameters()));
+        $response->assertOk();
+        $lines = explode("\n", trim($response->streamedContent()));
+
+        $this->assertCount(13, $lines);
+        $this->assertSame('Record-9', trim($lines[1]));
+        $this->assertSame('Record-10', trim($lines[2]));
+    }
+
+    #[Test]
+    public function it_registers_each_edit_once_when_exporting_columns_added_to_the_builder(): void
+    {
+        $table = new class extends UsersDataTable
+        {
+            public int $edits = 0;
+
+            public function html(): HtmlBuilder
+            {
+                return $this->builder()->add(Column::make('name')->editColumn(function (User $user) {
+                    $this->edits++;
+
+                    return strtoupper($user->name);
+                }));
+            }
+
+            public function rows(): array
+            {
+                return $this->getDataForExport();
+            }
+        };
+
+        $rows = $table->rows();
+
+        $this->assertSame('RECORD-1', $rows[0]['Name']);
+        $this->assertSame(count($rows), $table->edits);
+    }
+
+    #[Test]
+    public function it_keeps_filters_when_export_and_print_exclude_different_columns(): void
+    {
+        request()->merge($this->parameters());
+
+        $table = new class extends CallbackUsersDataTable
+        {
+            protected array $excludeFromExport = ['name'];
+
+            protected array $excludeFromPrint = ['id'];
+
+            public function getColumns(): array
+            {
+                return [...parent::getColumns(), Column::make('id')];
+            }
+
+            public function rows(): array
+            {
+                return $this->getDataForExport();
+            }
+        };
+
+        $rows = $table->rows();
+
+        $this->assertCount(12, $rows);
+        $this->assertSame(['Id' => 9], $rows[0]);
+
+        $printRows = $table->printPreview()->getData()['data'];
+        $this->assertCount(12, $printRows);
+        $this->assertSame(['Name' => 'RECORD-9'], $printRows[0]);
+    }
+
+    private function parameters(): array
+    {
+        return [
+            'columns' => [['data' => 'name', 'search' => ['value' => '9']]],
+            'order' => [['column' => 0, 'dir' => 'asc']],
+        ];
+    }
+}
+
+class CallbackUsersDataTable extends UsersDataTable
+{
+    protected bool $fastExcel = true;
+
+    public function html(): HtmlBuilder
+    {
+        return $this->builder()->columns($this->getColumns());
+    }
+
+    public function getColumns(): array
+    {
+        return [
+            Column::make('name')
+                ->editColumn(fn (User $user) => strtoupper($user->name))
+                ->filterColumn(fn (Builder $query, $keyword) => $query->where('id', '>=', $keyword))
+                ->orderColumn(fn (Builder $query, $direction) => $query->orderBy('id', $direction)),
+        ];
+    }
+}

@@ -220,16 +220,7 @@ abstract class DataTable implements DataTableButtons
      */
     public function ajax(): JsonResponse
     {
-        $query = null;
-        if (method_exists($this, 'query')) {
-            /** @var EloquentBuilder|QueryBuilder|EloquentRelation $query */
-            $query = app()->call([$this, 'query']);
-            $query = $this->applyScopes($query);
-        }
-
-        /** @var DataTableAbstract $dataTable */
-        // @phpstan-ignore-next-line
-        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
+        $dataTable = $this->makeDataTable();
 
         if (is_callable($this->beforeCallback)) {
             app()->call($this->beforeCallback, compact('dataTable'));
@@ -244,6 +235,29 @@ abstract class DataTable implements DataTableButtons
         }
 
         return $dataTable->toJson();
+    }
+
+    private function makeDataTable(): DataTableAbstract
+    {
+        $query = null;
+        if (method_exists($this, 'query')) {
+            /** @var EloquentBuilder|QueryBuilder|EloquentRelation $query */
+            $query = app()->call([$this, 'query']);
+            $query = $this->applyScopes($query);
+        }
+
+        /** @var DataTableAbstract $dataTable */
+        // @phpstan-ignore-next-line
+        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
+
+        foreach ($this->getColumnsFromBuilder() as $column) {
+            // HTML 13.0 predates server-side column callbacks.
+            if (method_exists($column, 'applyCallbacks')) {
+                $column->applyCallbacks($dataTable);
+            }
+        }
+
+        return $dataTable;
     }
 
     /**
@@ -281,7 +295,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getPrintColumnsFromBuilder(): Collection
     {
-        return $this->html()->removeColumn(...$this->excludeFromPrint)->getColumns();
+        return $this->getColumnsFromBuilder()->whereNotInStrict('name', $this->excludeFromPrint)->values();
     }
 
     /**
@@ -289,15 +303,15 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getExportColumnsFromBuilder(): Collection
     {
-        return $this->html()->removeColumn(...$this->excludeFromExport)->getColumns();
+        return $this->getColumnsFromBuilder()->whereNotInStrict('name', $this->excludeFromExport)->values();
     }
 
     /**
-     * Get columns definition from html builder.
+     * Share the configured columns between export mapping and the underlying query.
      */
     protected function getColumnsFromBuilder(): Collection
     {
-        return $this->html()->getColumns();
+        return once(fn () => $this->getHtmlBuilder()->getColumns());
     }
 
     /**
@@ -307,7 +321,12 @@ abstract class DataTable implements DataTableButtons
      */
     public function html()
     {
-        return $this->builder();
+        $builder = $this->builder();
+        if ($builder->getColumns()->isEmpty() && method_exists($this, 'getColumns')) {
+            $builder->columns($this->getColumns());
+        }
+
+        return $builder;
     }
 
     /**
@@ -706,17 +725,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function iterateRowsForOpenSpoutExport(): iterable
     {
-        $query = null;
-        if (method_exists($this, 'query')) {
-            /** @var EloquentBuilder|QueryBuilder $query */
-            $query = app()->call([$this, 'query']);
-            $query = $this->applyScopes($query);
-        }
-
-        /** @var DataTableAbstract $dataTable */
-        // @phpstan-ignore-next-line
-        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
-        $dataTable->skipPaging();
+        $dataTable = $this->makeDataTable()->skipPaging();
 
         if ($dataTable instanceof QueryDataTable) {
             foreach ($dataTable->getFilteredQuery()->cursor() as $row) {
