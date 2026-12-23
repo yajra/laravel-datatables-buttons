@@ -34,6 +34,11 @@ class UsersDataTable extends DataTable
             ]);
     }
 
+    public function exportRows(): array
+    {
+        return $this->getDataForExport();
+    }
+
     protected function filename(): string
     {
         return 'Users';

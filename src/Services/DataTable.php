@@ -18,6 +18,8 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Traits\Macroable;
 use Maatwebsite\Excel\ExcelServiceProvider;
+use ReflectionMethod;
+use stdClass;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Yajra\DataTables\Contracts\DataTableButtons;
@@ -27,6 +29,7 @@ use Yajra\DataTables\Exceptions\Exception;
 use Yajra\DataTables\Exports\OpenSpoutStreamExporter;
 use Yajra\DataTables\Html\Builder;
 use Yajra\DataTables\Html\Column;
+use Yajra\DataTables\Html\HasColumnCallbacks;
 use Yajra\DataTables\QueryDataTable;
 use Yajra\DataTables\Transformers\DataArrayTransformer;
 use Yajra\DataTables\Utilities\Request;
@@ -78,6 +81,10 @@ abstract class DataTable implements DataTableButtons
      * Html builder.
      */
     protected ?Builder $htmlBuilder = null;
+
+    private ?Builder $activeBuilder = null;
+
+    private bool $resolvingHtml = false;
 
     /**
      * Html builder extension callback.
@@ -200,7 +207,7 @@ abstract class DataTable implements DataTableButtons
         }
 
         /** @phpstan-ignore-next-line  */
-        return view($view, $data, $mergeData)->with($this->dataTableVariable, $this->getHtmlBuilder());
+        return view($view, $data, $mergeData)->with($this->dataTableVariable, $this->responseBuilder());
     }
 
     /**
@@ -220,16 +227,7 @@ abstract class DataTable implements DataTableButtons
      */
     public function ajax(): JsonResponse
     {
-        $query = null;
-        if (method_exists($this, 'query')) {
-            /** @var EloquentBuilder|QueryBuilder|EloquentRelation $query */
-            $query = app()->call([$this, 'query']);
-            $query = $this->applyScopes($query);
-        }
-
-        /** @var DataTableAbstract $dataTable */
-        // @phpstan-ignore-next-line
-        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
+        $dataTable = $this->makeDataTable();
 
         if (is_callable($this->beforeCallback)) {
             app()->call($this->beforeCallback, compact('dataTable'));
@@ -244,6 +242,34 @@ abstract class DataTable implements DataTableButtons
         }
 
         return $dataTable->toJson();
+    }
+
+    private function makeDataTable(): DataTableAbstract
+    {
+        $query = null;
+        if (method_exists($this, 'query')) {
+            /** @var EloquentBuilder|QueryBuilder|EloquentRelation $query */
+            $query = app()->call([$this, 'query']);
+            $query = $this->applyScopes($query);
+        }
+
+        /** @var DataTableAbstract $dataTable */
+        // @phpstan-ignore-next-line
+        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
+
+        if ($this->supportsColumnCallbacks()) {
+            foreach ($this->authorizedColumns() as $column) {
+                $column->applyCallbacks($dataTable);
+            }
+        }
+
+        return $dataTable;
+    }
+
+    private function supportsColumnCallbacks(): bool
+    {
+        // Published HTML 13.0 predates the callback API and explicit column selections.
+        return trait_exists(HasColumnCallbacks::class);
     }
 
     /**
@@ -263,9 +289,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getDataForPrint(): array
     {
-        $columns = $this->printColumns();
-
-        return $this->mapResponseToColumns($columns, 'printable');
+        return $this->withExportBuilder(fn () => $this->mapResponseToColumns($this->printColumns(), 'printable'));
     }
 
     /**
@@ -281,7 +305,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getPrintColumnsFromBuilder(): Collection
     {
-        return $this->html()->removeColumn(...$this->excludeFromPrint)->getColumns();
+        return $this->outputColumns($this->excludeFromPrint);
     }
 
     /**
@@ -289,15 +313,75 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getExportColumnsFromBuilder(): Collection
     {
-        return $this->html()->removeColumn(...$this->excludeFromExport)->getColumns();
+        return $this->outputColumns($this->excludeFromExport);
+    }
+
+    private function outputColumns(array $excluded): Collection
+    {
+        return $this->authorizedColumns()
+            ->whereNotInStrict('name', $excluded)
+            ->values();
+    }
+
+    private function authorizedColumns(): Collection
+    {
+        return $this->getColumnsFromBuilder()
+            ->filter(fn (Column $column) => $column->isAuthorized());
+    }
+
+    protected function getColumnsFromBuilder(): Collection
+    {
+        $builder = $this->supportsColumnCallbacks() ? $this->responseBuilder() : $this->html();
+
+        return $builder->getColumns();
     }
 
     /**
-     * Get columns definition from html builder.
+     * Resolve additive HTML definitions once for the mapping and query of one export.
      */
-    protected function getColumnsFromBuilder(): Collection
+    private function withExportBuilder(Closure $callback): mixed
     {
-        return $this->html()->getColumns();
+        if (! $this->supportsColumnCallbacks()) {
+            return $callback();
+        }
+
+        $previous = $this->activeBuilder;
+        try {
+            $this->activeBuilder = $this->responseBuilder();
+
+            return $callback();
+        } finally {
+            $this->activeBuilder = $previous;
+        }
+    }
+
+    private function responseBuilder(): Builder
+    {
+        if (! $this->supportsColumnCallbacks()) {
+            return $this->getHtmlBuilder();
+        }
+
+        if ($this->activeBuilder) {
+            return $this->activeBuilder;
+        }
+
+        // A custom html() may supply its own builder without calling builder().
+        $this->resolvingHtml = true;
+        try {
+            return $this->getHtmlBuilder();
+        } finally {
+            $this->activeBuilder = null;
+            $this->resolvingHtml = false;
+        }
+    }
+
+    private function copyBuilder(Builder $builder): Builder
+    {
+        $copy = clone $builder;
+        // Preserve denied definitions so an empty builder cannot trigger getColumns() again.
+        $copy->collection = $builder->getColumns()->map(fn (Column $column) => clone $column);
+
+        return $copy;
     }
 
     /**
@@ -307,7 +391,29 @@ abstract class DataTable implements DataTableButtons
      */
     public function html()
     {
-        return $this->builder();
+        $builder = $this->builder();
+        // Direct html() calls configure the service. Resolve defaults only for a response.
+        if (! $this->resolvingHtml || ! empty($builder->columnsConfigured) || $builder->getColumns()->isNotEmpty()) {
+            return $builder;
+        }
+
+        $columns = $this->callBuilderHook('getColumns');
+
+        return is_array($columns) ? $builder->columns($columns) : $builder;
+    }
+
+    private function callBuilderHook(string $name): mixed
+    {
+        if (! method_exists($this, $name)) {
+            return null;
+        }
+
+        $method = new ReflectionMethod($this, $name);
+        if ($method->isPrivate() || $method->getNumberOfRequiredParameters() > 0) {
+            return null;
+        }
+
+        return $this->{$name}();
     }
 
     /**
@@ -315,12 +421,18 @@ abstract class DataTable implements DataTableButtons
      */
     public function builder(): Builder
     {
-        if (method_exists($this, 'htmlBuilder')) {
-            return $this->htmlBuilder = $this->htmlBuilder();
+        if ($this->activeBuilder) {
+            return $this->activeBuilder;
         }
 
-        if (! $this->htmlBuilder) {
-            $this->htmlBuilder = app(Builder::class);
+        $builder = $this->callBuilderHook('htmlBuilder');
+        if ($builder instanceof Builder) {
+            $this->htmlBuilder = $builder;
+        }
+
+        $this->htmlBuilder ??= app(Builder::class);
+        if ($this->resolvingHtml) {
+            return $this->activeBuilder = $this->copyBuilder($this->htmlBuilder);
         }
 
         return $this->htmlBuilder;
@@ -363,6 +475,11 @@ abstract class DataTable implements DataTableButtons
     {
         $builder = $this->html();
         if (is_callable($this->htmlCallback)) {
+            // html() may return a cached builder or reuse columns owned by the service.
+            if ($this->resolvingHtml) {
+                $builder = $this->activeBuilder = $this->copyBuilder($builder);
+            }
+
             app()->call($this->htmlCallback, compact('builder'));
         }
 
@@ -483,9 +600,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function getDataForExport(): array
     {
-        $columns = $this->exportColumns();
-
-        return $this->mapResponseToColumns($columns, 'exportable');
+        return $this->withExportBuilder(fn () => $this->mapResponseToColumns($this->exportColumns(), 'exportable'));
     }
 
     /**
@@ -567,7 +682,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function streamOpenSpoutExport(bool $asCsv): StreamedResponse
     {
-        return (new OpenSpoutStreamExporter)->streamDownload(
+        $response = (new OpenSpoutStreamExporter)->streamDownload(
             $asCsv,
             $this->getFilename(),
             $this->csvWriter,
@@ -578,6 +693,10 @@ abstract class DataTable implements DataTableButtons
             fn (): iterable => $this->iterateRowsForOpenSpoutExport(),
             fn (mixed $row, Collection $cols): array => $this->mapSourceRowToExportValues($row, $cols),
         );
+
+        $stream = $response->getCallback();
+
+        return $response->setCallback(fn () => $this->withExportBuilder($stream));
     }
 
     /**
@@ -706,17 +825,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected function iterateRowsForOpenSpoutExport(): iterable
     {
-        $query = null;
-        if (method_exists($this, 'query')) {
-            /** @var EloquentBuilder|QueryBuilder $query */
-            $query = app()->call([$this, 'query']);
-            $query = $this->applyScopes($query);
-        }
-
-        /** @var DataTableAbstract $dataTable */
-        // @phpstan-ignore-next-line
-        $dataTable = app()->call([$this, 'dataTable'], compact('query'));
-        $dataTable->skipPaging();
+        $dataTable = $this->makeDataTable()->skipPaging();
 
         if ($dataTable instanceof QueryDataTable) {
             foreach ($dataTable->getFilteredQuery()->cursor() as $row) {
@@ -744,13 +853,7 @@ abstract class DataTable implements DataTableButtons
 
         foreach ($exportableColumns as $column) {
             $callback = $column->exportRender ?? null;
-            $key = $column->data;
-
-            if (is_array($key)) {
-                $data = Arr::get($row, $key['_']);
-            } else {
-                $data = Arr::get($row, $key);
-            }
+            $data = $this->exportCellData($row, $column);
 
             $cell = ($this->fastExcelCallback && is_callable($callback))
                 ? $callback($row, $data)
@@ -760,6 +863,18 @@ abstract class DataTable implements DataTableButtons
         }
 
         return $values;
+    }
+
+    private function exportCellData(mixed $row, Column $column): mixed
+    {
+        $data = $column->data;
+        $key = is_array($data) ? ($data['_'] ?? null) : $data;
+        if ($key === null) {
+            return null;
+        }
+
+        // Query builder cursors yield flat objects whose aliases may contain literal dots.
+        return $row instanceof stdClass ? ($row->{$key} ?? null) : Arr::get($row, $key);
     }
 
     private function normalizeOpenSpoutCellValue(mixed $value): mixed
@@ -780,13 +895,7 @@ abstract class DataTable implements DataTableButtons
                 ->reject(fn (Column $column) => $column->exportable === false)
                 ->each(function (Column $column) use (&$mapped, $row) {
                     $callback = $column->exportRender ?? null;
-                    $key = $column->data;
-
-                    if (is_array($key)) {
-                        $data = Arr::get($row, $key['_']);
-                    } else {
-                        $data = Arr::get($row, $key);
-                    }
+                    $data = $this->exportCellData($row, $column);
 
                     if (is_callable($callback)) {
                         $mapped[$column->title] = $callback($row, $data);

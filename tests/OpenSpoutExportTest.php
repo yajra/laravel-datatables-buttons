@@ -2,13 +2,19 @@
 
 namespace Yajra\DataTables\Buttons\Tests;
 
+use Illuminate\Database\Query\Builder;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\DB;
 use OpenSpout\Reader\XLSX\Reader as XlsxReader;
 use PHPUnit\Framework\Attributes\Test;
+use stdClass;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTableOpenSpout;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTableOpenSpoutBackedEnum;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTableOpenSpoutExportOptions;
+use Yajra\DataTables\Html\Column;
+use Yajra\DataTables\QueryDataTable;
+use Yajra\DataTables\Services\DataTable;
 use ZipArchive;
 
 class OpenSpoutExportTest extends TestCase
@@ -34,6 +40,43 @@ class OpenSpoutExportTest extends TestCase
         $response->assertOk();
         $this->assertInstanceOf(StreamedResponse::class, $response->baseResponse);
         $this->assertStringContainsString('text/csv', (string) $response->headers->get('Content-Type'));
+    }
+
+    #[Test]
+    public function it_exports_raw_and_formatted_cells_from_query_builder_rows(): void
+    {
+        $table = new class extends DataTable
+        {
+            protected bool $fastExcel = true;
+
+            public function query(): Builder
+            {
+                return DB::table('users')->where('id', 1);
+            }
+
+            public function dataTable(Builder $query): QueryDataTable
+            {
+                return new QueryDataTable($query);
+            }
+        };
+        $table->builder()->columns([
+            Column::make('name'),
+            Column::make()->title('Spacer'),
+            Column::make('status')->data(['_' => 'status'])
+                ->exportRender(fn (stdClass $row, $value) => $row->id.':'.$value),
+        ]);
+
+        $mapRow = $table->fastExcelCallback();
+        $this->assertSame([
+            'Name' => 'Record-1',
+            'Spacer' => null,
+            'Status' => '1:premium',
+        ], $mapRow($table->query()->first()));
+
+        $this->app['router']->get('query-csv', fn () => $table->csv());
+        $csv = $this->get('query-csv')->assertOk()->streamedContent();
+
+        $this->assertStringContainsString('Record-1,,1:premium', $csv);
     }
 
     #[Test]

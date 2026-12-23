@@ -54,6 +54,32 @@ And that's it! Start building out some awesome DataTables!
 
 Because container resolution happens before `handle()` builds the table, applications can use container bindings and `resolving` or `afterResolving` callbacks to configure or extend the HTML builder consistently.
 
+## Server-side column callbacks
+
+With a version of [Laravel DataTables HTML that supports column callbacks](https://github.com/yajra/laravel-datatables-html#server-side-column-callbacks), define `editColumn()`, `filterColumn()`, and `orderColumn()` in `getColumns()` or on columns added to the HTML builder.
+
+```php
+public function getColumns(): array
+{
+    return [
+        Column::make('name')
+            ->editColumn(fn (User $user) => strtoupper($user->name))
+            ->filterColumn(fn ($query, $keyword) => $query->where('name', 'like', $keyword.'%'))
+            ->orderColumn(fn ($query, $direction) => $query->orderBy('name', $direction)->orderBy('id')),
+    ];
+}
+```
+
+The service calls `dataTable()`, registers callbacks from the configured columns, then runs your `before()` hook. With a compatible HTML version, `html()` and `withHtml()` also run for Ajax and exports.
+
+When preparing a response, the default `html()` uses `getColumns()` if you haven't configured the builder's columns. Calling `$table->html()->columns(...)` or `$table->builder()->columns(...)` sets the selection for subsequent responses. An explicit selection stays empty if you remove or deny all its columns.
+
+The service can call public or protected `getColumns()` and `htmlBuilder()` methods without required arguments. Return an array from `getColumns()` and a builder from `htmlBuilder()`. A custom `html()` can create its own builder, including through a helper that takes arguments.
+
+Each print or export operation shares its column definitions with the underlying query. Columns marked `authorized(false)` are omitted from builder-based print and export output. Excluding a column from the output with `exportable(false)` or `printable(false)` keeps its query callbacks active.
+
+Streamed OpenSpout exports use the same query filters and ordering. Use `exportRender()` to format cells read directly from the query cursor.
+
 ## Contributing
 
 Please see [CONTRIBUTING](https://github.com/yajra/laravel-datatables-buttons/blob/master/.github/CONTRIBUTING.md) for details.
