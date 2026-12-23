@@ -863,10 +863,13 @@ abstract class DataTable implements DataTableButtons
     private function exportCellData(mixed $row, Column $column): mixed
     {
         $data = $column->data;
-        $key = is_array($data) ? $data['_'] : $data;
+        $key = is_array($data) ? ($data['_'] ?? null) : $data;
+        if ($key === null) {
+            return null;
+        }
 
-        // Query builder cursors yield stdClass rows. Keep the original object for exportRender().
-        return Arr::get($row instanceof stdClass ? (array) $row : $row, $key);
+        // Query builder cursors yield flat objects whose aliases may contain literal dots.
+        return $row instanceof stdClass ? ($row->{$key} ?? null) : Arr::get($row, $key);
     }
 
     private function normalizeOpenSpoutCellValue(mixed $value): mixed

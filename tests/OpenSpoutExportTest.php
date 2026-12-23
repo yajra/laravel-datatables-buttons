@@ -61,16 +61,22 @@ class OpenSpoutExportTest extends TestCase
         };
         $table->builder()->columns([
             Column::make('name'),
+            Column::make()->title('Spacer'),
             Column::make('status')->data(['_' => 'status'])
                 ->exportRender(fn (stdClass $row, $value) => $row->id.':'.$value),
         ]);
 
+        $mapRow = $table->fastExcelCallback();
+        $this->assertSame([
+            'Name' => 'Record-1',
+            'Spacer' => null,
+            'Status' => '1:premium',
+        ], $mapRow($table->query()->first()));
+
         $this->app['router']->get('query-csv', fn () => $table->csv());
         $csv = $this->get('query-csv')->assertOk()->streamedContent();
-        $mapRow = $table->fastExcelCallback();
 
-        $this->assertStringContainsString('Record-1,1:premium', $csv);
-        $this->assertSame(['Name' => 'Record-1', 'Status' => '1:premium'], $mapRow($table->query()->first()));
+        $this->assertStringContainsString('Record-1,,1:premium', $csv);
     }
 
     #[Test]
