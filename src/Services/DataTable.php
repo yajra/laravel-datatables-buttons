@@ -81,7 +81,7 @@ abstract class DataTable implements DataTableButtons
      */
     protected ?Builder $htmlBuilder = null;
 
-    private ?Builder $exportBuilder = null;
+    private ?Builder $activeBuilder = null;
 
     /**
      * Html builder extension callback.
@@ -254,14 +254,19 @@ abstract class DataTable implements DataTableButtons
         // @phpstan-ignore-next-line
         $dataTable = app()->call([$this, 'dataTable'], compact('query'));
 
-        // HTML 13.0 predates server-side column callbacks.
-        if (trait_exists(HasColumnCallbacks::class)) {
+        if ($this->supportsColumnCallbacks()) {
             foreach ($this->getColumnsFromBuilder() as $column) {
                 $column->applyCallbacks($dataTable);
             }
         }
 
         return $dataTable;
+    }
+
+    private function supportsColumnCallbacks(): bool
+    {
+        // Published HTML 13.0 predates the callback API and explicit column selections.
+        return trait_exists(HasColumnCallbacks::class);
     }
 
     /**
@@ -318,7 +323,7 @@ abstract class DataTable implements DataTableButtons
 
     protected function getColumnsFromBuilder(): Collection
     {
-        $builder = trait_exists(HasColumnCallbacks::class) ? $this->responseBuilder() : $this->html();
+        $builder = $this->supportsColumnCallbacks() ? $this->responseBuilder() : $this->html();
 
         return $builder->getColumns();
     }
@@ -328,38 +333,46 @@ abstract class DataTable implements DataTableButtons
      */
     private function withExportBuilder(Closure $callback): mixed
     {
-        if (! trait_exists(HasColumnCallbacks::class)) {
+        if (! $this->supportsColumnCallbacks()) {
             return $callback();
         }
 
-        $previous = $this->exportBuilder;
+        $previous = $this->activeBuilder;
         try {
-            $this->exportBuilder = $this->responseBuilder();
+            $this->activeBuilder = $this->responseBuilder();
 
             return $callback();
         } finally {
-            $this->exportBuilder = $previous;
+            $this->activeBuilder = $previous;
         }
     }
 
     private function responseBuilder(): Builder
     {
-        if ($this->exportBuilder) {
-            return $this->exportBuilder;
+        if (! $this->supportsColumnCallbacks()) {
+            return $this->getHtmlBuilder();
         }
 
-        // Keep additions made by html() and withHtml() local to this response.
-        $original = $this->htmlBuilder;
-        try {
-            if ($original) {
-                $columns = $original->getColumns()->map(fn (Column $column) => clone $column);
-                $this->htmlBuilder = (clone $original)->columns($columns->all());
-            }
+        if ($this->activeBuilder) {
+            return $this->activeBuilder;
+        }
 
+        // Resolve a custom htmlBuilder() before html() adds columns to it.
+        $this->activeBuilder = $this->copyBuilder($this->builder());
+        try {
             return $this->getHtmlBuilder();
         } finally {
-            $this->htmlBuilder = $original;
+            $this->activeBuilder = null;
         }
+    }
+
+    private function copyBuilder(Builder $builder): Builder
+    {
+        $copy = clone $builder;
+        // Preserve denied definitions so an empty builder cannot trigger getColumns() again.
+        $copy->collection = $builder->getColumns()->map(fn (Column $column) => clone $column);
+
+        return $copy;
     }
 
     /**
@@ -370,7 +383,11 @@ abstract class DataTable implements DataTableButtons
     public function html()
     {
         $builder = $this->builder();
-        if ($builder->getColumns()->isNotEmpty() || ! method_exists($this, 'getColumns')) {
+        if (! $this->supportsColumnCallbacks() || ! method_exists($this, 'getColumns')) {
+            return $builder;
+        }
+
+        if (! empty($builder->columnsConfigured) || $builder->getColumns()->isNotEmpty()) {
             return $builder;
         }
 
@@ -390,6 +407,10 @@ abstract class DataTable implements DataTableButtons
      */
     public function builder(): Builder
     {
+        if ($this->activeBuilder) {
+            return $this->activeBuilder;
+        }
+
         if (method_exists($this, 'htmlBuilder')) {
             return $this->htmlBuilder = $this->htmlBuilder();
         }
@@ -438,6 +459,11 @@ abstract class DataTable implements DataTableButtons
     {
         $builder = $this->html();
         if (is_callable($this->htmlCallback)) {
+            // html() may return a cached builder or reuse columns owned by the service.
+            if ($this->activeBuilder) {
+                $builder = $this->activeBuilder = $this->copyBuilder($builder);
+            }
+
             app()->call($this->htmlCallback, compact('builder'));
         }
 

@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use PHPUnit\Framework\Attributes\RequiresMethod;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTable;
 use Yajra\DataTables\Buttons\Tests\Models\User;
 use Yajra\DataTables\CollectionDataTable;
@@ -52,14 +53,68 @@ class ColumnCallbacksTest extends TestCase
     #[Test]
     public function it_keeps_html_customizations_local_to_one_response(): void
     {
-        $table = new CollectionUsersDataTable;
-        $table->builder()->add(Column::make('name'));
+        $table = new class extends CollectionUsersDataTable
+        {
+            private ?Column $column = null;
+
+            public function getColumns(): array
+            {
+                return [$this->column ??= Column::make('name')];
+            }
+        };
         $table->withHtml(fn (HtmlBuilder $builder) => $builder->getColumns()->first()->edit(fn () => 'Masked'));
         $table->render('tests::users');
         $this->assertSame('Masked', $table->ajax()->getData(true)['data'][0]['name']);
 
         $table->withHtml(fn () => null);
         $this->assertSame('Ada', $table->ajax()->getData(true)['data'][0]['name']);
+    }
+
+    #[Test]
+    public function it_keeps_a_shared_html_builder_free_of_previous_export_additions(): void
+    {
+        $table = new class extends UsersDataTable
+        {
+            private ?HtmlBuilder $shared = null;
+
+            public function htmlBuilder(): HtmlBuilder
+            {
+                return $this->shared ??= app(HtmlBuilder::class)->columns(['id']);
+            }
+
+            public function html(): HtmlBuilder
+            {
+                return $this->builder()->add(Column::make('name')->authorized($this->includeDetails));
+            }
+        };
+        $table->withHtml(fn (HtmlBuilder $builder) => $builder->add(
+            Column::make('email')->authorized($table->includeDetails)
+        ));
+
+        $this->assertSame(['Id', 'Name', 'Email'], array_keys($table->with('includeDetails', true)->exportRows()[0]));
+        $this->assertSame(['Id' => 1], $table->with('includeDetails', false)->exportRows()[0]);
+    }
+
+    #[Test]
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function it_does_not_replace_a_denied_column_with_a_default_definition(bool $add): void
+    {
+        $table = new class extends CollectionUsersDataTable
+        {
+            public function getColumns(): array
+            {
+                return [Column::make('name')];
+            }
+        };
+        $denied = Column::make('name')->authorized(false);
+        if ($add) {
+            $table->builder()->add($denied);
+        } else {
+            $table->builder()->columns([$denied]);
+        }
+
+        $this->assertSame([], $table->printPreview()->getData()['data'][0]);
     }
 
     #[Test]
