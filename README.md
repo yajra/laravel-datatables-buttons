@@ -72,7 +72,9 @@ public function getColumns(): array
 
 The service calls `dataTable()`, registers callbacks from the configured columns, then runs your `before()` hook. With a compatible HTML version, `html()` and `withHtml()` also run for Ajax and exports.
 
-The default `html()` uses `getColumns()` if you haven't configured the builder's columns. The method must be public or protected, accept a call without arguments, and return an array. An explicit selection stays empty if you remove or deny all its columns.
+When preparing a response, the default `html()` uses `getColumns()` if you haven't configured the builder's columns. Calling `$table->html()->columns(...)` or `$table->builder()->columns(...)` sets the selection for subsequent responses. An explicit selection stays empty if you remove or deny all its columns.
+
+The service can call public or protected `getColumns()` and `htmlBuilder()` methods without required arguments. Return an array from `getColumns()` and a builder from `htmlBuilder()`. A custom `html()` can create its own builder, including through a helper that takes arguments.
 
 Each print or export operation shares its column definitions with the underlying query. Columns marked `authorized(false)` are omitted from builder-based print and export output. Excluding a column from the output with `exportable(false)` or `printable(false)` keeps its query callbacks active.
 

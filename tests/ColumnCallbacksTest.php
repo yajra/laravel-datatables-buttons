@@ -71,6 +71,60 @@ class ColumnCallbacksTest extends TestCase
     }
 
     #[Test]
+    #[TestWith([['name'], ['Name' => 'Ada']])]
+    #[TestWith([[], []])]
+    public function it_preserves_explicit_selections_made_through_html(array $selection, array $expected): void
+    {
+        $table = new class extends CollectionUsersDataTable
+        {
+            public function getColumns(): array
+            {
+                return [Column::make('name')->edit(fn () => 'Default')];
+            }
+        };
+        $table->html()->columns($selection);
+
+        $this->assertSame('Ada', $table->ajax()->getData(true)['data'][0]['name']);
+        $this->assertSame($expected, $table->printPreview()->getData()['data'][0]);
+    }
+
+    #[Test]
+    public function it_lets_a_custom_html_method_create_its_own_builder(): void
+    {
+        $table = new class extends CollectionUsersDataTable
+        {
+            public function html(): HtmlBuilder
+            {
+                return $this->htmlBuilder([Column::make('name')->edit(fn (array $row) => strtoupper($row['name']))]);
+            }
+
+            protected function htmlBuilder(array $columns): HtmlBuilder
+            {
+                return app(HtmlBuilder::class)->columns($columns);
+            }
+        };
+
+        $view = $table->render('tests::users');
+        $this->assertSame('name', $view->getData()['dataTable']->getColumns()->first()->data);
+        $this->assertSame('ADA', $table->ajax()->getData(true)['data'][0]['name']);
+        $this->assertSame(['Name' => 'ADA'], $table->printPreview()->getData()['data'][0]);
+    }
+
+    #[Test]
+    public function it_skips_an_unrelated_html_builder_helper_when_serving_ajax(): void
+    {
+        $table = new class extends CollectionUsersDataTable
+        {
+            private function htmlBuilder(string $name): HtmlBuilder
+            {
+                return app(HtmlBuilder::class)->columns([$name]);
+            }
+        };
+
+        $this->assertSame('Ada', $table->ajax()->getData(true)['data'][0]['name']);
+    }
+
+    #[Test]
     public function it_keeps_a_shared_html_builder_free_of_previous_export_additions(): void
     {
         $table = new class extends UsersDataTable

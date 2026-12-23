@@ -83,6 +83,8 @@ abstract class DataTable implements DataTableButtons
 
     private ?Builder $activeBuilder = null;
 
+    private bool $resolvingHtml = false;
+
     /**
      * Html builder extension callback.
      *
@@ -357,12 +359,13 @@ abstract class DataTable implements DataTableButtons
             return $this->activeBuilder;
         }
 
-        // Resolve a custom htmlBuilder() before html() adds columns to it.
-        $this->activeBuilder = $this->copyBuilder($this->builder());
+        // A custom html() may supply its own builder without calling builder().
+        $this->resolvingHtml = true;
         try {
             return $this->getHtmlBuilder();
         } finally {
             $this->activeBuilder = null;
+            $this->resolvingHtml = false;
         }
     }
 
@@ -383,23 +386,28 @@ abstract class DataTable implements DataTableButtons
     public function html()
     {
         $builder = $this->builder();
-        if (! $this->supportsColumnCallbacks() || ! method_exists($this, 'getColumns')) {
+        // Direct html() calls configure the service. Resolve defaults only for a response.
+        if (! $this->resolvingHtml || ! empty($builder->columnsConfigured) || $builder->getColumns()->isNotEmpty()) {
             return $builder;
         }
 
-        if (! empty($builder->columnsConfigured) || $builder->getColumns()->isNotEmpty()) {
-            return $builder;
+        $columns = $this->callBuilderHook('getColumns');
+
+        return is_array($columns) ? $builder->columns($columns) : $builder;
+    }
+
+    private function callBuilderHook(string $name): mixed
+    {
+        if (! method_exists($this, $name)) {
+            return null;
         }
 
-        $method = new ReflectionMethod($this, 'getColumns');
-        if (! $method->isPrivate() && $method->getNumberOfRequiredParameters() === 0) {
-            $columns = $this->getColumns();
-            if (is_array($columns)) {
-                return (clone $builder)->columns($columns);
-            }
+        $method = new ReflectionMethod($this, $name);
+        if ($method->isPrivate() || $method->getNumberOfRequiredParameters() > 0) {
+            return null;
         }
 
-        return $builder;
+        return $this->{$name}();
     }
 
     /**
@@ -411,12 +419,14 @@ abstract class DataTable implements DataTableButtons
             return $this->activeBuilder;
         }
 
-        if (method_exists($this, 'htmlBuilder')) {
-            return $this->htmlBuilder = $this->htmlBuilder();
+        $builder = $this->callBuilderHook('htmlBuilder');
+        if ($builder instanceof Builder) {
+            $this->htmlBuilder = $builder;
         }
 
-        if (! $this->htmlBuilder) {
-            $this->htmlBuilder = app(Builder::class);
+        $this->htmlBuilder ??= app(Builder::class);
+        if ($this->resolvingHtml) {
+            return $this->activeBuilder = $this->copyBuilder($this->htmlBuilder);
         }
 
         return $this->htmlBuilder;
@@ -460,7 +470,7 @@ abstract class DataTable implements DataTableButtons
         $builder = $this->html();
         if (is_callable($this->htmlCallback)) {
             // html() may return a cached builder or reuse columns owned by the service.
-            if ($this->activeBuilder) {
+            if ($this->resolvingHtml) {
                 $builder = $this->activeBuilder = $this->copyBuilder($builder);
             }
 
