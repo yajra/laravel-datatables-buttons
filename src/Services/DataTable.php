@@ -19,6 +19,7 @@ use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Traits\Macroable;
 use Maatwebsite\Excel\ExcelServiceProvider;
 use ReflectionMethod;
+use stdClass;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Yajra\DataTables\Contracts\DataTableButtons;
@@ -847,13 +848,7 @@ abstract class DataTable implements DataTableButtons
 
         foreach ($exportableColumns as $column) {
             $callback = $column->exportRender ?? null;
-            $key = $column->data;
-
-            if (is_array($key)) {
-                $data = Arr::get($row, $key['_']);
-            } else {
-                $data = Arr::get($row, $key);
-            }
+            $data = $this->exportCellData($row, $column);
 
             $cell = ($this->fastExcelCallback && is_callable($callback))
                 ? $callback($row, $data)
@@ -863,6 +858,15 @@ abstract class DataTable implements DataTableButtons
         }
 
         return $values;
+    }
+
+    private function exportCellData(mixed $row, Column $column): mixed
+    {
+        $data = $column->data;
+        $key = is_array($data) ? $data['_'] : $data;
+
+        // Query builder cursors yield stdClass rows. Keep the original object for exportRender().
+        return Arr::get($row instanceof stdClass ? (array) $row : $row, $key);
     }
 
     private function normalizeOpenSpoutCellValue(mixed $value): mixed
@@ -883,13 +887,7 @@ abstract class DataTable implements DataTableButtons
                 ->reject(fn (Column $column) => $column->exportable === false)
                 ->each(function (Column $column) use (&$mapped, $row) {
                     $callback = $column->exportRender ?? null;
-                    $key = $column->data;
-
-                    if (is_array($key)) {
-                        $data = Arr::get($row, $key['_']);
-                    } else {
-                        $data = Arr::get($row, $key);
-                    }
+                    $data = $this->exportCellData($row, $column);
 
                     if (is_callable($callback)) {
                         $mapped[$column->title] = $callback($row, $data);
