@@ -258,7 +258,7 @@ abstract class DataTable implements DataTableButtons
         $dataTable = app()->call([$this, 'dataTable'], compact('query'));
 
         if ($this->supportsColumnCallbacks()) {
-            foreach ($this->getColumnsFromBuilder() as $column) {
+            foreach ($this->authorizedColumns() as $column) {
                 $column->applyCallbacks($dataTable);
             }
         }
@@ -318,10 +318,15 @@ abstract class DataTable implements DataTableButtons
 
     private function outputColumns(array $excluded): Collection
     {
-        return $this->getColumnsFromBuilder()
-            ->filter(fn (Column $column) => $column->isAuthorized())
+        return $this->authorizedColumns()
             ->whereNotInStrict('name', $excluded)
             ->values();
+    }
+
+    private function authorizedColumns(): Collection
+    {
+        return $this->getColumnsFromBuilder()
+            ->filter(fn (Column $column) => $column->isAuthorized());
     }
 
     protected function getColumnsFromBuilder(): Collection

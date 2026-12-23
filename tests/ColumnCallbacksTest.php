@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTable;
 use Yajra\DataTables\Buttons\Tests\Models\User;
 use Yajra\DataTables\CollectionDataTable;
+use Yajra\DataTables\DataTableAbstract;
 use Yajra\DataTables\EloquentDataTable;
 use Yajra\DataTables\Html\Builder as HtmlBuilder;
 use Yajra\DataTables\Html\Column;
@@ -30,6 +31,38 @@ class ColumnCallbacksTest extends TestCase
             ->assertJsonPath('data.0.name', 'RECORD-9')
             ->assertJsonPath('data.1.name', 'RECORD-10')
             ->assertJsonPath('data.0.DT_RowId', 9);
+    }
+
+    #[Test]
+    public function it_skips_callback_registration_when_a_column_is_no_longer_authorized(): void
+    {
+        request()->merge($this->parameters());
+        $column = new class(['data' => 'label', 'name' => 'name']) extends Column
+        {
+            public int $registrations = 0;
+
+            public function applyCallbacks(DataTableAbstract $dataTable): void
+            {
+                $this->registrations++;
+                parent::applyCallbacks($dataTable);
+            }
+        };
+        $column->editColumn(fn (User $user) => strtoupper($user->name))
+            ->filterColumn(fn (Builder $query, $keyword) => $query->where('id', '>=', $keyword))
+            ->orderColumn(fn (Builder $query, $direction) => $query->orderBy('id', $direction));
+        $table = (new UsersDataTable)->withHtml(fn (HtmlBuilder $builder) => $builder->add($column));
+
+        $allowed = $table->ajax()->getData(true);
+        $this->assertSame(12, $allowed['recordsFiltered']);
+        $this->assertSame('RECORD-9', $allowed['data'][0]['label']);
+        $this->assertSame(1, $column->registrations);
+
+        $column->authorized(false);
+        $denied = $table->ajax()->getData(true);
+        $this->assertSame(2, $denied['recordsFiltered']);
+        $this->assertSame([19, 9], array_column($denied['data'], 'id'));
+        $this->assertArrayNotHasKey('label', $denied['data'][0]);
+        $this->assertSame(1, $column->registrations);
     }
 
     #[Test]
