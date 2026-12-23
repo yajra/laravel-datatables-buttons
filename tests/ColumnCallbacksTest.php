@@ -34,20 +34,32 @@ class ColumnCallbacksTest extends TestCase
     #[Test]
     public function it_uses_get_columns_when_the_service_relies_on_the_default_builder(): void
     {
-        $table = new class extends DataTable
+        $table = new class extends CollectionUsersDataTable
         {
             public function getColumns(): array
             {
-                return [Column::make('name')->edit(fn (array $row) => strtoupper($row['name']))];
-            }
+                $suffix = $this->suffix;
 
-            public function dataTable(): CollectionDataTable
-            {
-                return new CollectionDataTable(collect([['name' => 'Ada']]));
+                return [Column::make('name')->edit(fn (array $row) => strtoupper($row['name']).$suffix)];
             }
         };
 
+        $table->html();
         $this->assertSame('ADA', $table->ajax()->getData(true)['data'][0]['name']);
+        $this->assertSame('ADA!', $table->with('suffix', '!')->ajax()->getData(true)['data'][0]['name']);
+    }
+
+    #[Test]
+    public function it_keeps_html_customizations_local_to_one_response(): void
+    {
+        $table = new CollectionUsersDataTable;
+        $table->builder()->add(Column::make('name'));
+        $table->withHtml(fn (HtmlBuilder $builder) => $builder->getColumns()->first()->edit(fn () => 'Masked'));
+        $table->render('tests::users');
+        $this->assertSame('Masked', $table->ajax()->getData(true)['data'][0]['name']);
+
+        $table->withHtml(fn () => null);
+        $this->assertSame('Ada', $table->ajax()->getData(true)['data'][0]['name']);
     }
 
     #[Test]
@@ -99,14 +111,9 @@ class ColumnCallbacksTest extends TestCase
                     return strtoupper($user->name);
                 }));
             }
-
-            public function rows(): array
-            {
-                return $this->getDataForExport();
-            }
         };
 
-        $rows = $table->rows();
+        $rows = $table->exportRows();
 
         $this->assertSame('RECORD-1', $rows[0]['Name']);
         $this->assertSame(count($rows), $table->edits);
@@ -127,14 +134,9 @@ class ColumnCallbacksTest extends TestCase
             {
                 return [...parent::getColumns(), Column::make('id')];
             }
-
-            public function rows(): array
-            {
-                return $this->getDataForExport();
-            }
         };
 
-        $rows = $table->rows();
+        $rows = $table->exportRows();
 
         $this->assertCount(12, $rows);
         $this->assertSame(['Id' => 9], $rows[0]);
@@ -150,6 +152,14 @@ class ColumnCallbacksTest extends TestCase
             'columns' => [['data' => 'name', 'search' => ['value' => '9']]],
             'order' => [['column' => 0, 'dir' => 'asc']],
         ];
+    }
+}
+
+class CollectionUsersDataTable extends DataTable
+{
+    public function dataTable(): CollectionDataTable
+    {
+        return new CollectionDataTable(collect([['name' => 'Ada']]));
     }
 }
 

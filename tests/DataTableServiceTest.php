@@ -9,8 +9,12 @@ use Illuminate\Support\Collection;
 use PHPUnit\Framework\Attributes\Test;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTable;
+use Yajra\DataTables\Buttons\Tests\DataTables\UsersDataTableOpenSpout;
 use Yajra\DataTables\Buttons\Tests\Models\User;
+use Yajra\DataTables\CollectionDataTable;
 use Yajra\DataTables\EloquentDataTable;
+use Yajra\DataTables\Html\Builder;
+use Yajra\DataTables\Html\Column;
 use Yajra\DataTables\Services\DataTable;
 
 class DataTableServiceTest extends TestCase
@@ -27,6 +31,70 @@ class DataTableServiceTest extends TestCase
             'recordsTotal' => 20,
             'recordsFiltered' => 20,
         ]);
+    }
+
+    #[Test]
+    public function it_omits_denied_html_additions_from_print_and_exports(): void
+    {
+        $table = (new UsersDataTableOpenSpout)
+            ->withHtml(fn (Builder $builder) => $builder->add(Column::make('email')->authorized(false)));
+
+        $this->assertArrayNotHasKey('Email', $table->exportRows()[0]);
+        $this->assertArrayNotHasKey('Email', $table->printPreview()->getData()['data'][0]);
+        $this->app['router']->get('denied-column', fn () => $table->csv());
+        $csv = $this->get('denied-column')->streamedContent();
+        $this->assertStringNotContainsString('Email', $csv);
+        $this->assertStringContainsString('Record-1', $csv);
+    }
+
+    #[Test]
+    public function it_reevaluates_column_permissions_between_exports_on_the_same_service(): void
+    {
+        $table = new class extends UsersDataTable
+        {
+            public function html(): Builder
+            {
+                return $this->builder()->columns([
+                    Column::make('id'),
+                    Column::make('email')->authorized($this->includeEmail),
+                ]);
+            }
+        };
+
+        $this->assertArrayHasKey('Email', $table->with('includeEmail', true)->exportRows()[0]);
+        $this->assertSame(['Id' => 1], $table->with('includeEmail', false)->exportRows()[0]);
+    }
+
+    #[Test]
+    public function it_ignores_unrelated_get_columns_helpers_on_ajax_services(): void
+    {
+        $private = new class extends DataTable
+        {
+            private function getColumns(): array
+            {
+                return ['name' => 'Ada'];
+            }
+
+            public function dataTable(): CollectionDataTable
+            {
+                return new CollectionDataTable(collect([$this->getColumns()]));
+            }
+        };
+        $required = new class extends DataTable
+        {
+            public function getColumns(string $name): array
+            {
+                return ['name' => $name];
+            }
+
+            public function dataTable(): CollectionDataTable
+            {
+                return new CollectionDataTable(collect([$this->getColumns('Ada')]));
+            }
+        };
+
+        $this->assertSame('Ada', $private->ajax()->getData(true)['data'][0]['name']);
+        $this->assertSame('Ada', $required->ajax()->getData(true)['data'][0]['name']);
     }
 
     #[Test]
